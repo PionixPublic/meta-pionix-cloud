@@ -13,6 +13,7 @@ SRC_URI = "file://cloud-connector.service \
            file://10-cloud-connector-reboot.rules \
            file://20-cloud-connector-manage-units.rules \
            file://dbus-cloudconnector-rauc.conf \
+           file://60-cloud-connector-tpm.rules \
            "
 
 # polkit-reboot: lets the unprivileged user reboot via logind. Always on;
@@ -27,13 +28,19 @@ SRC_URI = "file://cloud-connector.service \
 # capabilities whose rule is absent.
 PACKAGECONFIG ??= "polkit-reboot \
                    ${@'rauc-dbus-access' if d.getVar('CLOUDCONNECTOR_RAUC_UPDATER_ENABLED') else ''} \
-                   ${@'polkit-manage-units' if d.getVar('CLOUDCONNECTOR_SYSTEMD_PLUGIN_ENABLED') else ''}"
+                   ${@'polkit-manage-units' if d.getVar('CLOUDCONNECTOR_SYSTEMD_PLUGIN_ENABLED') else ''} \
+                   ${@'tpm-device-access' if d.getVar('CLOUDCONNECTOR_TPM_DEVICE_USED') else ''}"
 PACKAGECONFIG[polkit-reboot] = ",,,polkit"
 PACKAGECONFIG[polkit-manage-units] = ",,,polkit"
 
 # rauc-dbus-access: D-Bus policy for RAUC's Installer interface (root-only by
 # default). Defaults on iff the rauc-updater plugin is enabled in the config.
 PACKAGECONFIG[rauc-dbus-access] = ""
+
+# tpm-device-access: the tss group, a udev rule giving it /dev/tpmrm*, and the
+# unit's SupplementaryGroups=tss. Defaults on iff the config opens a `device:`
+# TCTI (a TPM-resident client key or a plugin's tpm_tcti).
+PACKAGECONFIG[tpm-device-access] = ""
 
 DEPENDS = "oras-native python3-pyyaml-native"
 
@@ -56,14 +63,17 @@ FILES:${PN} = " \
 FILES:${PN} += "${sysconfdir}/polkit-1/rules.d/10-cloud-connector-reboot.rules"
 FILES:${PN} += "${sysconfdir}/polkit-1/rules.d/20-cloud-connector-manage-units.rules"
 FILES:${PN} += "${sysconfdir}/dbus-1/system.d/dbus-cloudconnector-rauc.conf"
+FILES:${PN} += "${nonarch_base_libdir}/udev/rules.d/60-cloud-connector-tpm.rules"
 
 python do_install:append() {
     import os
     import shutil
 
-    if 'rauc-dbus-access' in (d.getVar('PACKAGECONFIG') or '').split():
-        workdir = d.getVar('WORKDIR')
-        destdir = d.getVar('D')
+    packageconfig = (d.getVar('PACKAGECONFIG') or '').split()
+    workdir = d.getVar('WORKDIR')
+    destdir = d.getVar('D')
+
+    if 'rauc-dbus-access' in packageconfig:
         sysconfdir = d.getVar('sysconfdir')
         policy_dir = os.path.join(destdir, sysconfdir.lstrip('/'), 'dbus-1', 'system.d')
         os.makedirs(policy_dir, exist_ok=True)
@@ -71,9 +81,19 @@ python do_install:append() {
             os.path.join(workdir, 'dbus-cloudconnector-rauc.conf'),
             os.path.join(policy_dir, 'dbus-cloudconnector-rauc.conf'),
         )
+
+    if 'tpm-device-access' in packageconfig:
+        rules_dir = os.path.join(destdir, d.getVar('nonarch_base_libdir').lstrip('/'), 'udev', 'rules.d')
+        os.makedirs(rules_dir, exist_ok=True)
+        shutil.copy2(
+            os.path.join(workdir, '60-cloud-connector-tpm.rules'),
+            os.path.join(rules_dir, '60-cloud-connector-tpm.rules'),
+        )
 }
 
-GROUPADD_PARAM:${PN} = "-r cloud-connector"
+# tss is created here as well because the image need not carry tpm2-tss;
+# useradd skips a group that already exists.
+GROUPADD_PARAM:${PN} = "-r cloud-connector${@bb.utils.contains('PACKAGECONFIG', 'tpm-device-access', '; -r tss', '', d)}"
 USERADD_PARAM:${PN} = "-r -g cloud-connector -s /sbin/nologin -d /nonexistent cloud-connector"
 GROUPMEMS_PARAM:${PN} = "-g cloud-connector -a root"
 USERADD_PACKAGES = "${PN}"

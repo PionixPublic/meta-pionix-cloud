@@ -102,6 +102,27 @@ python __anonymous() {
     # Drives the polkit-manage-units PACKAGECONFIG default in cloudconnector_%.bb.
     d.setVar('CLOUDCONNECTOR_SYSTEMD_PLUGIN_ENABLED', '1' if plugin_enabled('cc-plugin-systemd') else '')
 
+    # Drives the tpm-device-access PACKAGECONFIG default in cloudconnector_%.bb: a
+    # `device:` TCTI, from the daemon's TPM-resident client key (which defaults to
+    # one) or an enabled plugin's tpm_tcti, opens the TPM device node. A plugin's
+    # config is free-form YAML, so every step checks for a mapping.
+    def lookup(value, *keys):
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return value
+
+    tctis = []
+    client_key = lookup(cfg, 'cloud_connector', 'mqtt', 'cloud', 'tls', 'client_credentials', 'key')
+    if lookup(client_key, 'type') == 'tpm':
+        tctis.append(lookup(client_key, 'tcti') or 'device:/dev/tpmrm0')
+    tctis += [
+        lookup(lib, 'config', 'tpm_tcti')
+        for lib in plugins_cfg.get('libraries', [])
+        if lib.get('enabled', False)
+    ]
+    d.setVar('CLOUDCONNECTOR_TPM_DEVICE_USED',
+             '1' if any(isinstance(t, str) and t.startswith('device:') for t in tctis) else '')
+
     creds = inst.get('registry_creds', {})
     auths = creds.get('auths', {})
 
@@ -309,10 +330,12 @@ python do_install() {
         state_block = 'StateDirectory=%s\nStateDirectoryMode=0700' % state_rel
     else:
         state_block = ''
+    supp_groups = []
     if d.getVar('SYSTEMD_JOURNAL_ACCESS'):
-        supp_groups_block = 'SupplementaryGroups=systemd-journal'
-    else:
-        supp_groups_block = ''
+        supp_groups.append('systemd-journal')
+    if 'tpm-device-access' in (d.getVar('PACKAGECONFIG') or '').split():
+        supp_groups.append('tss')
+    supp_groups_block = 'SupplementaryGroups=%s' % ' '.join(supp_groups) if supp_groups else ''
     with open(unit_dst) as f:
         unit = f.read()
     with open(unit_dst, 'w') as f:

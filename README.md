@@ -269,6 +269,28 @@ PACKAGECONFIG:remove:pn-cloudconnector = "rauc-dbus-access"
 PACKAGECONFIG:append:pn-cloudconnector = " rauc-dbus-access"
 ```
 
+### TPM access
+
+The service opens the TPM's kernel resource manager when its MQTT client key
+lives in the TPM (`client_credentials.key.type: tpm`, whose `tcti` defaults to
+`device:/dev/tpmrm0`), or when an enabled plugin sets a `device:` `tpm_tcti`, as
+the enrollment and attestation-station plugins can. The unprivileged
+`cloud-connector` user cannot open `/dev/tpmrm0` by default.
+
+The `tpm-device-access` PACKAGECONFIG creates the `tss` group, installs a udev
+rule giving that group `/dev/tpmrm*` at mode 0660 (the rule tpm2-tss ships), and
+adds `tss` to the unit's `SupplementaryGroups=`. The raw `/dev/tpm*` stays
+root-only, so point every TCTI at `/dev/tpmrm*`.
+
+Like `rauc-dbus-access`, this defaults on exactly when the config opens a
+`device:` TCTI. Override explicitly if needed:
+
+```
+PACKAGECONFIG:remove:pn-cloudconnector = "tpm-device-access"
+# or, to force it on regardless of the config:
+PACKAGECONFIG:append:pn-cloudconnector = " tpm-device-access"
+```
+
 ## Registry credentials
 
 For a private registry, put Docker-style auth in `cloud-connector.yaml`. It maps

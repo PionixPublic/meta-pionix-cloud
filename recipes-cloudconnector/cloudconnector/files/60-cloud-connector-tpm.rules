@@ -1,0 +1,4 @@
+# The cloud-connector service reaches the TPM's kernel resource manager through
+# the tss group (SupplementaryGroups=tss). Matches tpm2-tss's own rule, so the two
+# agree when both are installed; the raw /dev/tpm* stays out of reach.
+KERNEL=="tpmrm[0-9]*", TAG+="systemd", MODE="0660", GROUP="tss"
