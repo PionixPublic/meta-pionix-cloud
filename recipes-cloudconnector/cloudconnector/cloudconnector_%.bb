@@ -55,6 +55,8 @@ FILES:${PN} = " \
     ${PLUGINS_DIRECTORY} \
     ${CC_CONFIG_PATH} \
     /usr/bin/cloud-connector \
+    ${bindir}/rig \
+    ${sysconfdir}/tmpfiles.d/cloud-connector-rig.conf \
     ${systemd_unitdir}/system/cloud-connector.service \
     ${sysconfdir}/tmpfiles.d/cloud-connector-everest.conf \
 "
@@ -93,7 +95,7 @@ python do_install:append() {
 
 # tss is created here as well because the image need not carry tpm2-tss;
 # useradd skips a group that already exists.
-GROUPADD_PARAM:${PN} = "-r cloud-connector${@bb.utils.contains('PACKAGECONFIG', 'tpm-device-access', '; -r tss', '', d)}"
+GROUPADD_PARAM:${PN} = "-r cloud-connector${@'; -r agent' if d.getVar('CLOUDCONNECTOR_RIG_ENABLED') else ''}${@bb.utils.contains('PACKAGECONFIG', 'tpm-device-access', '; -r tss', '', d)}"
 USERADD_PARAM:${PN} = "-r -g cloud-connector -s /sbin/nologin -d /nonexistent cloud-connector"
 GROUPMEMS_PARAM:${PN} = "-g cloud-connector -a root"
 USERADD_PACKAGES = "${PN}"

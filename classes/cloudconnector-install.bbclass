@@ -85,10 +85,12 @@ python __anonymous() {
             if target and target not in everest_dirs:
                 everest_dirs.append(target)
 
-    # Whether a plugin is enabled.
+    def enabled(lib):
+        return lib.get('enabled', oci_basename(lib) == 'cc-plugin-rig')
+
     def plugin_enabled(basename):
         return any(
-            lib.get('enabled', False) and oci_basename(lib) == basename
+            enabled(lib) and oci_basename(lib) == basename
             for lib in plugins_cfg.get('libraries', [])
         )
 
@@ -98,6 +100,8 @@ python __anonymous() {
 
     # Drives the rauc-dbus-access PACKAGECONFIG default in cloudconnector_%.bb.
     d.setVar('CLOUDCONNECTOR_RAUC_UPDATER_ENABLED', '1' if plugin_enabled('cc-plugin-rauc-updater') else '')
+
+    d.setVar('CLOUDCONNECTOR_RIG_ENABLED', '1' if plugin_enabled('cc-plugin-rig') else '')
 
     # Drives the polkit-manage-units PACKAGECONFIG default in cloudconnector_%.bb.
     d.setVar('CLOUDCONNECTOR_SYSTEMD_PLUGIN_ENABLED', '1' if plugin_enabled('cc-plugin-systemd') else '')
@@ -118,7 +122,7 @@ python __anonymous() {
     tctis += [
         lookup(lib, 'config', 'tpm_tcti')
         for lib in plugins_cfg.get('libraries', [])
-        if lib.get('enabled', False)
+        if enabled(lib)
     ]
     d.setVar('CLOUDCONNECTOR_TPM_DEVICE_USED',
              '1' if any(isinstance(t, str) and t.startswith('device:') for t in tctis) else '')
@@ -243,7 +247,7 @@ do_fetch_oci[network] = "1"
 # ── Install ───────────────────────────────────────────────────────────────────
 
 python do_install() {
-    import json, os, shutil, subprocess
+    import json, os, re, shutil, subprocess
 
     workdir  = d.getVar('WORKDIR')
     destdir  = d.getVar('D')
@@ -304,6 +308,15 @@ python do_install() {
         plugin_dest = os.path.join(destdir, plugins_dir.lstrip('/'), qualified_name)
         install_flat(plugin_src, plugin_dest)
         chmod_entrypoint(plugin_src, plugin_dest, qualified_name)
+        if plugin['source']['name'].rsplit('/', 1)[-1].split(':')[0] == 'cc-plugin-rig':
+            rig_cli = os.path.join(plugin_dest, 'rig')
+            os.chmod(rig_cli, 0o755)
+            bindir = os.path.join(destdir, d.getVar('bindir').lstrip('/'))
+            os.makedirs(bindir, exist_ok=True)
+            rig_link = os.path.join(bindir, 'rig')
+            rig_target = os.path.join(plugins_dir, qualified_name, 'rig')
+            if not os.path.lexists(rig_link):
+                os.symlink(rig_target, rig_link)
 
     # Config YAML → cc_config_path. Copy contents only (copyfile, NOT copy2):
     # the source may be 0600 root-owned, which the unprivileged service user
@@ -331,6 +344,31 @@ python do_install() {
     else:
         state_block = ''
     supp_groups = []
+    if d.getVar('CLOUDCONNECTOR_RIG_ENABLED'):
+        tmpfiles_dir = os.path.join(destdir, d.getVar('sysconfdir').lstrip('/'), 'tmpfiles.d')
+        os.makedirs(tmpfiles_dir, exist_ok=True)
+        rig_configs = [lib.get('config') or {} for lib in oci_plugins
+                       if lib.get('enabled', True) and lib['source']['name'].rsplit('/', 1)[-1].split(':')[0] == 'cc-plugin-rig']
+        if any(config.get('socket_group', 'agent') == 'agent' for config in rig_configs):
+            supp_groups.append('agent')
+        runtime_dirs = set()
+        for config in rig_configs:
+            runtime_dir = config.get('runtime_dir', '/run/cloud-connector-rig')
+            if (not isinstance(runtime_dir, str)
+                    or not re.fullmatch(r'/run/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', runtime_dir)
+                    or any(part in ('.', '..') for part in runtime_dir.split('/'))):
+                bb.fatal("rig runtime_dir must be a strict child of /run with plain path components")
+            if runtime_dir in runtime_dirs:
+                bb.fatal("enabled rig plugins must use distinct runtime_dir values")
+            runtime_dirs.add(runtime_dir)
+            group = config.get('socket_group', 'agent')
+            if not isinstance(group, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', group):
+                bb.fatal("rig socket_group must be one Linux group name matching [a-z_][a-z0-9_-]{0,31}")
+        with open(os.path.join(tmpfiles_dir, 'cloud-connector-rig.conf'), 'w') as f:
+            for config in rig_configs:
+                runtime_dir = config.get('runtime_dir', '/run/cloud-connector-rig')
+                group = config.get('socket_group', 'agent')
+                f.write('d %s 2750 cloud-connector %s -\n' % (runtime_dir, group))
     if d.getVar('SYSTEMD_JOURNAL_ACCESS'):
         supp_groups.append('systemd-journal')
     if 'tpm-device-access' in (d.getVar('PACKAGECONFIG') or '').split():
