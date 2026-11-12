@@ -88,6 +88,11 @@ python __anonymous() {
     def enabled(lib):
         return lib.get('enabled', oci_basename(lib) == 'cc-plugin-rig')
 
+    if sum(enabled(lib) and oci_basename(lib) == 'cc-plugin-rig'
+           for lib in plugins_cfg.get('libraries', [])) > 1:
+        bb.fatal("only one enabled rig plugin is supported per device: "
+                 "the cloud identifies a test rig by its charger")
+
     def plugin_enabled(basename):
         return any(
             enabled(lib) and oci_basename(lib) == basename
@@ -351,22 +356,37 @@ python do_install() {
                        if lib.get('enabled', True) and lib['source']['name'].rsplit('/', 1)[-1].split(':')[0] == 'cc-plugin-rig']
         if any(config.get('socket_group', 'agent') == 'agent' for config in rig_configs):
             supp_groups.append('agent')
-        runtime_dirs = set()
         for config in rig_configs:
             runtime_dir = config.get('runtime_dir', '/run/cloud-connector-rig')
             if (not isinstance(runtime_dir, str)
                     or not re.fullmatch(r'/run/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', runtime_dir)
                     or any(part in ('.', '..') for part in runtime_dir.split('/'))):
                 bb.fatal("rig runtime_dir must be a strict child of /run with plain path components")
-            if runtime_dir in runtime_dirs:
-                bb.fatal("enabled rig plugins must use distinct runtime_dir values")
-            runtime_dirs.add(runtime_dir)
+            pause_file = config.get('pause_file', '/data/cloud-connector-rig/scheduling_paused')
+            if (not isinstance(pause_file, str) or not os.path.isabs(pause_file)
+                    or '..' in pause_file.split('/')):
+                bb.fatal("rig pause_file must be absolute without parent components")
+            reserved = [runtime_dir, runtime_dir + '/status.sock',
+                        runtime_dir + '/status.pb', runtime_dir + '/status.tmp',
+                        '/run/cloud-connector-rig-private',
+                        '/run/cloud-connector-rig-private/instance.lock']
+            suffixes = ('', '.tmp', '.corrupt')
+            pause_file = os.path.normpath('/' + pause_file.lstrip('/'))
+            reserved = [path + suffix for path in reserved for suffix in suffixes]
+            pause_paths = [pause_file + suffix for suffix in suffixes]
+            if any(os.path.commonpath((pause, endpoint)) in (pause, endpoint)
+                   for endpoint in reserved for pause in pause_paths):
+                bb.fatal("rig pause_file overlaps a rig runtime endpoint")
             group = config.get('socket_group', 'agent')
             if not isinstance(group, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', group):
                 bb.fatal("rig socket_group must be one Linux group name matching [a-z_][a-z0-9_-]{0,31}")
         with open(os.path.join(tmpfiles_dir, 'cloud-connector-rig.conf'), 'w') as f:
+            f.write('d /run/cloud-connector-rig-private 0700 cloud-connector cloud-connector -\n')
             for config in rig_configs:
                 runtime_dir = config.get('runtime_dir', '/run/cloud-connector-rig')
+                pause_dir = os.path.dirname(config.get('pause_file', '/data/cloud-connector-rig/scheduling_paused'))
+                if pause_dir == '/data/cloud-connector-rig':
+                    f.write('d %s 0700 cloud-connector cloud-connector -\n' % pause_dir)
                 group = config.get('socket_group', 'agent')
                 f.write('d %s 2750 cloud-connector %s -\n' % (runtime_dir, group))
     if d.getVar('SYSTEMD_JOURNAL_ACCESS'):
