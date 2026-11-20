@@ -416,6 +416,71 @@ python do_install() {
         os.makedirs(rules_dir, exist_ok=True)
         for rule in polkit_rules:
             shutil.copy2(os.path.join(workdir, rule), os.path.join(rules_dir, rule))
+        if 'polkit-manage-units' in packageconfig:
+            with open(os.path.join(workdir, 'cc-systemd-protected-units')) as f:
+                protected = [line.strip() for line in f if line.strip()]
+            if not protected or not all(re.fullmatch(r'[A-Za-z0-9@:_.-]+\.(service|socket)', unit) for unit in protected):
+                bb.fatal('cc-systemd-protected-units must list plain unit names')
+            helper = os.path.join(d.getVar('libexecdir'), 'cc-systemd-unit-files')
+            helper_path = os.path.join(destdir, helper.lstrip('/'))
+            os.makedirs(os.path.dirname(helper_path), exist_ok=True)
+            with open(os.path.join(workdir, 'cc-systemd-unit-files')) as f:
+                script = f.read()
+            with open(helper_path, 'w') as f:
+                f.write(script.replace('@PROTECTED_UNITS@', '|'.join(protected)))
+            os.chmod(helper_path, 0o755)
+            unit_dir = os.path.join(destdir, systemd_unitdir.lstrip('/'), 'system')
+            for verb in ('enable', 'disable'):
+                with open(os.path.join(unit_dir, 'cc-systemd-%s@.service' % verb), 'w') as f:
+                    # The image policy derives its per-unit helpers from these.
+                    f.write('[Unit]\nDescription=Cloud Connector unit-file helper\n'
+                            '[Service]\nType=oneshot\nExecStart=%s %s %%I\n'
+                            'NoNewPrivileges=yes\nProtectHome=yes\nPrivateTmp=yes\n' % (helper, verb))
+            allowed_units = {}
+            verbs = {'start', 'stop', 'restart', 'reload', 'reset-failed', 'enable', 'disable'}
+            legacy = False
+            enabled_systemd = False
+            for plugin in oci_plugins:
+                if not plugin.get('enabled', True) or plugin['source']['name'].rsplit('/', 1)[-1].split(':')[0] != 'cc-plugin-systemd':
+                    continue
+                enabled_systemd = True
+                config = plugin.get('config') or {}
+                actions = config.get('service_actions')
+                if actions is not None and not isinstance(actions, dict):
+                    bb.fatal('systemd plugin service_actions must be a map')
+                entries = actions.items() if actions is not None else []
+                for name, configured_verbs in entries:
+                    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9@:_\\.-]{1,255}', name) or name.startswith('-') or '..' in name:
+                        bb.fatal('systemd plugin allow-list contains an invalid unit name')
+                    unit = name if name.endswith('.service') else name + '.service'
+                    if len(unit) > 255:
+                        bb.fatal('systemd plugin allow-list contains an overlong unit name')
+                    if not isinstance(configured_verbs, (list, set)) or not set(configured_verbs) <= verbs:
+                        bb.fatal('systemd plugin service_actions contains an invalid action')
+                    unit_verbs = allowed_units.setdefault(unit, set())
+                    unit_verbs.update(configured_verbs)
+                if actions is None:
+                    legacy = True
+            if legacy:
+                bb.warn('systemd plugin: no unit list; next major release requires one; broad service actions remain available')
+            if not enabled_systemd:
+                rule_path = os.path.join(rules_dir, '20-cloud-connector-manage-units.rules')
+                with open(rule_path) as f:
+                    rule = f.read()
+                with open(rule_path, 'w') as f:
+                    f.write(rule.replace('var LEGACY = true;', 'var LEGACY = false;'))
+            manifest = os.path.join(destdir, d.getVar('datadir').lstrip('/'), 'cloudconnector', 'systemd-policy.json')
+            os.makedirs(os.path.dirname(manifest), exist_ok=True)
+            shutil.copy2(os.path.join(workdir, '20-cloud-connector-manage-units.rules'),
+                         os.path.join(os.path.dirname(manifest), '20-cloud-connector-manage-units.rules.template'))
+            with open(manifest, 'w') as f:
+                json.dump({
+                    'units': {unit: sorted(actions) for unit, actions in sorted(allowed_units.items())},
+                    'legacy': legacy,
+                    'rule_path': os.path.join(sysconfdir, 'polkit-1/rules.d/20-cloud-connector-manage-units.rules'),
+                    'unit_dir': os.path.join(systemd_unitdir, 'system'),
+                    'protected': protected,
+                }, f)
         # rules.d is shared with polkit; match its 0700 polkitd:root or rpm
         # rejects the conflicting dir metadata.
         os.chmod(rules_dir, 0o700)

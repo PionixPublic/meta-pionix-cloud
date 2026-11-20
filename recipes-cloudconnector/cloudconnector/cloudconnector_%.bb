@@ -12,6 +12,8 @@ PV = "0.5.2"
 SRC_URI = "file://cloud-connector.service \
            file://10-cloud-connector-reboot.rules \
            file://20-cloud-connector-manage-units.rules \
+           file://cc-systemd-unit-files \
+           file://cc-systemd-protected-units \
            file://dbus-cloudconnector-rauc.conf \
            file://60-cloud-connector-tpm.rules \
            "
@@ -20,12 +22,8 @@ SRC_URI = "file://cloud-connector.service \
 # reboot_command is a free-form shell string, so unlike rauc-dbus-access below
 # this can't be derived from the config. Remove it if reboots are authorized
 # another way (root or CAP_SYS_BOOT).
-# polkit-manage-units: lets the unprivileged user act on systemd units — start,
-# stop, restart, reload and reset-failed on any unit, plus enabling and disabling
-# them at boot — which the systemd plugin needs for cloud-initiated service
-# actions. Defaults on iff that plugin is enabled in the config. Leaving it off
-# degrades cleanly: the plugin probes polkit per action group and withholds the
-# capabilities whose rule is absent.
+# polkit-manage-units: grants configured unit/verb pairs and starts fixed
+# root-owned enable/disable helpers. Defaults on when the plugin is enabled.
 PACKAGECONFIG ??= "polkit-reboot \
                    ${@'rauc-dbus-access' if d.getVar('CLOUDCONNECTOR_RAUC_UPDATER_ENABLED') else ''} \
                    ${@'polkit-manage-units' if d.getVar('CLOUDCONNECTOR_SYSTEMD_PLUGIN_ENABLED') else ''} \
@@ -64,6 +62,9 @@ FILES:${PN} = " \
 # Installed only under their respective PACKAGECONFIG flags; unlisted paths are fine.
 FILES:${PN} += "${sysconfdir}/polkit-1/rules.d/10-cloud-connector-reboot.rules"
 FILES:${PN} += "${sysconfdir}/polkit-1/rules.d/20-cloud-connector-manage-units.rules"
+FILES:${PN} += "${systemd_unitdir}/system/cc-systemd-*.service"
+FILES:${PN} += "${libexecdir}/cc-systemd-unit-files"
+FILES:${PN} += "${datadir}/cloudconnector/*"
 FILES:${PN} += "${sysconfdir}/dbus-1/system.d/dbus-cloudconnector-rauc.conf"
 FILES:${PN} += "${nonarch_base_libdir}/udev/rules.d/60-cloud-connector-tpm.rules"
 

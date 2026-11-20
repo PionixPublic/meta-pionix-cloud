@@ -162,8 +162,7 @@ rules, polkit rules):
 |---|---|---|
 | logind reboot (polkit) | always (`polkit-reboot`) | Rebooting the device |
 | RAUC `Installer` (D-Bus) | rauc-updater plugin enabled | Installing bundles signed with your key |
-| `manage-units` (polkit) | systemd plugin enabled | Start, stop, restart, reload, reset-failed on any unit |
-| `manage-unit-files`, `reload-daemon` (polkit) | systemd plugin enabled | Enable and disable units; polkit cannot narrow this action, so it also allows linking a unit file from any path and starting it. Treat it as root. |
+| `manage-units` (polkit) | systemd plugin enabled | Listed unit/verb pairs, or broad runtime verbs for a list-less config, plus enable/disable helper units |
 | `systemd-journal` group | systemd plugin enabled | Reading every unit's journal |
 | EVerest config dir (group write) | EVerest plugin present | Switching the active EVerest config |
 
@@ -172,6 +171,13 @@ SSH session, or run code in the connector, has its rights. The connector's own
 protections are upstream of the device: TLS with a validated server
 certificate, cloud-side authorization of every action, the plugins' allow-lists,
 and the peer-credential check on the local IPC socket.
+
+The image build checks listed unit files, parent directories, and all alias drop-ins for root ownership and safe modes, and checks their `[Install]` effects before creating enablement helpers. Missing unit files get a build warning and use a checked template helper once installed. The image refuses aliases without an installed unit file and enablement aliases over protected names. Omitting `service_actions` keeps broad actions regardless of `monitor_units`, warns that the next major release requires a unit list, and uses a checked root helper for enable/disable. A present `service_actions` map produces an image rule ahead of the package rule, so package-feed updates cannot widen its grants. Existing images without helpers keep direct D-Bus enablement only where their polkit rule grants it. systemd 255 also treats freeze/thaw as stop/start for polkit, so those verbs grant freeze/thaw on the same units. A listed unit whose unit file, drop-ins, parent directories, `Alias=` or `Also=` are unsafe builds with a warning and gets no grant.
+
+The helpers refuse disable when the unit, one of its names or an `Also=` unit is listed in `cc-systemd-protected-units`: disabling one can leave the connector offline after reboot. The systemd plugin checks the same list and additionally refuses every action on the connectivity units in it. Enable remains available; unsafe disable requests have no fixed helper and produce an image warning. The helpers run `systemctl` from a fixed `PATH`, so they work with and without `usrmerge`.
+
+Keep all unit search paths unwritable by the `cloud-connector` account at deployment.
+A writable path breaks the image-time guarantee even when unit files passed the build check.
 
 The unit keeps resource bounds so a runaway connector cannot starve EVerest:
 `MemoryHigh=96M` throttles it, `OOMScoreAdjust=500` makes it the kernel's first
@@ -190,7 +196,7 @@ integration may rely on. Pick the ones whose cost fits your device.
 | Option | Protects against | Costs |
 |---|---|---|
 | Leave out plugins you don't use | Their attack surface and grants | The cloud features they provide |
-| Drop the `polkit-manage-units` `PACKAGECONFIG` | The root-equivalent unit-file grant | Cloud service actions; the systemd plugin withholds them |
+| Drop the `polkit-manage-units` `PACKAGECONFIG` | Service action grants | Cloud service actions; the systemd plugin withholds them |
 | Set the plugins' allow-lists: remote-ssh `allowed_public_keys`, systemd `log_units` and `service_actions`, mqtt-bridge `allowed_topic_prefixes` | A compromised cloud account reaching beyond what you listed | Updating the list when the cloud side changes |
 | Narrow sudoers rules (named commands, not `ALL`) | A session or compromised connector getting full root | Support can only run the listed commands as root |
 | Sandbox drop-in (below) | Code execution in the connector escalating through setuid binaries, kernel namespace bugs, or writable system files | `sudo`/`su` in sessions and hooks; hooks writing outside the listed paths; containers in hooks; `dmesg` |

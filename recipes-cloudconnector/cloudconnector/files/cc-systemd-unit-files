@@ -1,0 +1,116 @@
+#!/bin/sh
+# Exit statuses (sysexits.h) are read back by the systemd plugin:
+# 66 unit not found, 69 no [Install] section, 77 refused.
+set -euf
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+refuse() {
+    echo "cc-systemd-unit-files: refused: $*" >&2
+    exit 77
+}
+
+[ "$#" -eq 2 ] || refuse "usage: enable|disable UNIT"
+operation=$1
+unit=$2
+case "$operation" in enable|disable) ;; *) refuse "operation '$operation'" ;; esac
+case "$unit" in *.service) ;; *) refuse "'$unit' is not a service" ;; esac
+case "$unit" in *@.service) refuse "'$unit' is a template" ;; esac
+
+check_name() {
+    name=$1
+    case "$name" in
+        ''|-*|*/*|*..*|*.|*[!a-zA-Z0-9@:_\\.-]*) refuse "unsafe unit name '$name'" ;;
+    esac
+    [ "${#name}" -le 255 ] || refuse "unit name too long"
+    stripped=$(printf '%s' "$name" | sed 's/\\x[0-9A-Fa-f][0-9A-Fa-f]//g')
+    case "$stripped" in *\\*) refuse "unsafe escape in '$name'" ;; esac
+    case "$name" in
+        *.service|*.socket|*.target|*.path|*.timer|*.mount|*.automount|*.swap|*.slice) ;;
+        *) refuse "'$name' is not an installable unit" ;;
+    esac
+}
+
+# The list is filled in from cc-systemd-protected-units at build time.
+check_protected() {
+    case "$1" in
+        cc-systemd-*|@PROTECTED_UNITS@) refuse "$operation would touch protected unit '$1'" ;;
+    esac
+}
+
+check_effects() {
+    check_name "$1"
+    if [ "$operation" = disable ]; then
+        check_protected "$1"
+    fi
+    case " $seen " in *" $1 "*) return ;; esac
+    seen="$seen $1"
+    names=$(systemctl show --property=Names --value -- "$1") || exit 1
+    [ -n "$names" ] || exit 1
+    # Word splitting is wanted here; set -f keeps it free of globbing.
+    for alias in $names; do
+        check_name "$alias"
+        if [ "$operation" = disable ]; then
+            check_protected "$alias"
+        fi
+    done
+    contents=$(systemctl cat -- "$1") || exit 1
+    instance=${1#*@}
+    instance=${instance%.*}
+    case "$1" in *@*) ;; *) instance='' ;; esac
+    effects=$(printf '%s\n' "$contents" | awk -v instance="$instance" '
+        {
+            line = pending $0
+            if (line ~ /\\$/) {
+                sub(/\\$/, "", line)
+                pending = line " "
+                next
+            }
+            pending = ""
+            if (line ~ /^[[:space:]]*\[Install\][[:space:]]*$/) {
+                install = 1
+                next
+            }
+            if (line ~ /^[[:space:]]*\[/) install = 0
+            if (install && line ~ /^[[:space:]]*(Alias|Also)[[:space:]]*=/) {
+                key = line
+                sub(/^[[:space:]]*/, "", key)
+                sub(/[[:space:]]*=.*/, "", key)
+                sub(/^[^=]*=/, "", line)
+                count = split(line, names, /[[:space:]]+/)
+                for (i = 1; i <= count; i++) {
+                    if (names[i] == "") continue
+                    gsub(/%i/, instance, names[i])
+                    if (names[i] ~ /%/) exit 2
+                    print key ":" names[i]
+                }
+            }
+        }
+        END { if (pending != "") exit 2 }
+    ') || refuse "unexpanded specifier or dangling continuation in [Install] of '$1'"
+    for effect in $effects; do
+        case "$effect" in
+            Alias:*)
+                alias=${effect#Alias:}
+                check_name "$alias"
+                check_protected "$alias"
+                ;;
+            Also:*) check_effects "${effect#Also:}" ;;
+            *) refuse "unexpected install effect '$effect'" ;;
+        esac
+    done
+}
+
+seen=''
+check_name "$unit"
+if [ "$(systemctl show --property=LoadState --value -- "$unit")" = not-found ]; then
+    echo "cc-systemd-unit-files: $unit not found" >&2
+    exit 66
+fi
+check_effects "$unit"
+# A unit without [Install] enables "successfully" with only a warning.
+if [ "$operation" = enable ] && [ "$(systemctl is-enabled -- "$unit" || true)" = static ]; then
+    echo "cc-systemd-unit-files: $unit has no [Install] section" >&2
+    exit 69
+fi
+systemctl "$operation" -- "$unit"
