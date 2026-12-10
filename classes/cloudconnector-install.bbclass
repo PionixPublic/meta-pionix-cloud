@@ -75,15 +75,21 @@ python __anonymous() {
         return lib.get('source', {}).get('name', '').rsplit('/', 1)[-1].split(':')[0]
 
     # EVerest config dirs needing group-write (the daemon swaps a symlink there),
-    # derived per plugin from config_symlink/config_dir.
+    # derived per plugin from config_symlink/config_dir or the plugin default.
     everest_dirs = []
     for lib in plugins_cfg.get('libraries', []):
         ev = (lib.get('config') or {}).get('everest')
-        if isinstance(ev, dict):
-            symlink = ev.get('config_symlink')
-            target = os.path.dirname(symlink) if symlink else ev.get('config_dir')
-            if target and target not in everest_dirs:
-                everest_dirs.append(target)
+        source = lib.get('source', {})
+        is_everest_plugin = (oci_basename(lib) == 'cc-plugin-everest-2026_02'
+                             or os.path.basename(source.get('filename', '')) == 'cc-plugin-everest-2026_02')
+        if not isinstance(ev, dict) and not is_everest_plugin:
+            continue
+        ev = ev if isinstance(ev, dict) else {}
+        symlink = ev.get('config_symlink')
+        target = (os.path.dirname(symlink) if symlink else ev.get('config_dir')) or (
+            '/etc/everest' if is_everest_plugin else None)
+        if target and target not in everest_dirs:
+            everest_dirs.append(target)
 
     def enabled(lib):
         return lib.get('enabled', oci_basename(lib) == 'cc-plugin-rig')

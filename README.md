@@ -22,7 +22,7 @@ At parse time it reads:
 | `cloud_connector.plugins.directory` | Plugin install root |
 | `cloud_connector.plugins.libraries[]` | Plugins with `source.type: oci` |
 | `cloud_connector.mqtt.cloud.tls.client_credentials.directory` | TLS credentials directory (see [Credentials directory](#credentials-directory)) |
-| each plugin's `config.everest.config_dir` / `config_symlink` | EVerest config-switch grant (see [EVerest config switching](#everest-config-switching)) |
+| each plugin's `config.everest.config_dir` / `config_symlink` | EVerest config-switch grant; defaults to `/etc/everest` for the EVerest plugin (see [EVerest config switching](#everest-config-switching)) |
 
 `do_fetch_oci` then pulls each artifact with `oras` for the build's
 `TARGET_ARCH`, and `do_install` lays them out on the image.
@@ -142,7 +142,8 @@ it, so the layer grants the `cloud-connector` group write access to that directo
 via `/etc/tmpfiles.d/cloud-connector-everest.conf`.
 
 The directory is derived per plugin from `config.everest.config_symlink` (its
-parent) or `config.everest.config_dir`. The grant is applied at boot and is
+parent) or `config.everest.config_dir`. For the EVerest plugin, an absent section
+or path falls back to `/etc/everest`. The grant is applied at boot and is
 non-recursive, so the config files and EVerest's own state keep their ownership.
 The directory and the symlink themselves must already exist — typically shipped
 by your EVerest recipe.
